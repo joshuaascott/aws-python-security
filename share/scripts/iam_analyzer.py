@@ -4,6 +4,9 @@ iam_analyzer.py — Run IAM security checks against a local JSON snapshot.
 Reads the snapshot produced by collect_inventory.py and outputs findings
 to a structured CSV report in /share/reports/.
 Follows the collect-once, analyze-many architecture from OCI Python Security.
+
+DEPRECATED: Superseded by analyze_posture.py which provides unified IAM
+and S3 analysis against a single snapshot. Retained for historical reference.
 """
 
 import csv

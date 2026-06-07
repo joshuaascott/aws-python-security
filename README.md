@@ -1,8 +1,8 @@
 # AWS Python Security
 
-A Python/Boto3 IAM security analyzer for AWS that audits user configurations
-for MFA compliance, access key rotation, and account activity. Outputs
-structured findings to CSV for review.
+A Python/Boto3 security analyzer for AWS that audits IAM and S3 configurations
+for compliance, access control, and security posture. Outputs structured findings
+to CSV for review.
 
 Follows the same collect-once, analyze-many architecture as the companion
 OCI CIS IAM Auditor — inventory is pulled once and stored as a local JSON
@@ -12,6 +12,8 @@ snapshot. All analysis runs against the snapshot with no repeated API calls.
 
 ## Checks Performed
 
+### IAM
+
 | Check ID | Description | Severity |
 |----------|-------------|----------|
 | IAM-001 | Console user without MFA enabled | HIGH |
@@ -19,6 +21,14 @@ snapshot. All analysis runs against the snapshot with no repeated API calls.
 | IAM-003 | Inactive console user (90+ days or never logged in) | LOW / MEDIUM |
 | IAM-004 | Root account MFA not enabled | CRITICAL |
 | IAM-005 | Root account access keys present | CRITICAL |
+
+### S3
+
+| Check ID | Description | Severity |
+|----------|-------------|----------|
+| S3-001 | Public access block not fully enabled | HIGH |
+| S3-002 | Default encryption not enabled | MEDIUM |
+| S3-003 | Versioning not enabled | LOW |
 
 ---
 
@@ -33,6 +43,11 @@ snapshot. All analysis runs against the snapshot with no repeated API calls.
   - `iam:GenerateCredentialReport`
   - `iam:GetCredentialReport`
   - `iam:GetAccountSummary`
+  - `s3:ListAllMyBuckets`
+  - `s3:GetBucketLocation`
+  - `s3:GetBucketPublicAccessBlock`
+  - `s3:GetBucketVersioning`
+  - `s3:GetEncryptionConfiguration`
 - AWS credentials configured on your host machine (see Setup)
 
 ---
@@ -48,7 +63,8 @@ aws-python-security/
 │   └── scripts/
 │       ├── test_connection.py
 │       ├── collect_inventory.py
-│       └── iam_analyzer.py
+│       ├── analyze_posture.py
+│       └── iam_analyzer.py    # Deprecated — superseded by analyze_posture.py
 ├── .env                       # Local config — never committed
 ├── .env.example               # Config template — committed
 ├── .gitignore
@@ -92,7 +108,12 @@ permissions. Log into your AWS Console as an admin user and follow these steps:
         "iam:GetLoginProfile",
         "iam:GenerateCredentialReport",
         "iam:GetCredentialReport",
-        "iam:GetAccountSummary"
+        "iam:GetAccountSummary",
+        "s3:ListAllMyBuckets",
+        "s3:GetBucketLocation",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketVersioning",
+        "s3:GetEncryptionConfiguration"
       ],
       "Resource": "*"
     }
@@ -249,45 +270,87 @@ python scripts/collect_inventory.py
 Expected output:
 
 ```
-AWS IAM Inventory Collection
+AWS Inventory Collection
 ========================================
+  Profile : aws-security-analyzer
+
+Collecting IAM...
   Collecting IAM users...
   Collecting credential report...
   Collecting root account summary...
 
+Collecting S3...
+  Collecting S3 buckets...
+  Found 4 bucket(s). Collecting details...
+    my-bucket-one
+    my-bucket-two
+    my-bucket-three
+    my-bucket-four
+
 Collection complete.
-  Users collected : 12
-  Snapshot saved  : /share/inventory/aws-security-analyzer-20260531.json
+  IAM users collected  : 12
+  S3 buckets collected : 4
+  Snapshot saved       : /share/inventory/aws-security-analyzer-20260606-1430.json
 ```
 
 **Step 3 — Run the analyzer**
 
 ```bash
-python scripts/iam_analyzer.py
+python scripts/analyze_posture.py
 ```
 
-Expected output:
+If only one snapshot exists it is selected automatically:
 
 ```
-AWS IAM Analyzer
+AWS Security Posture Analysis
 ========================================
   Profile : aws-security-analyzer
 
-  Snapshot collected : 2026-05-31T...
-  Users in snapshot  : 12
+  Loading snapshot : /share/inventory/aws-security-analyzer-20260606-1430.json
+  Snapshot collected : 2026-06-06T14:30:00+00:00
+  IAM users          : 12
+  S3 buckets         : 4
 
 Running checks...
+  IAM checks...
+  S3 checks...
 
 Findings Summary
 ----------------------------------------
   CRITICAL   2
-  HIGH       3
-  MEDIUM     1
-  LOW        1
+  HIGH       4
+  MEDIUM     2
+  LOW        2
 ----------------------------------------
-  TOTAL      7
+  TOTAL      10
 
-  Report saved : /share/reports/aws-security-analyzer-iam-findings-20260531.csv
+  Report saved : /share/reports/aws-security-analyzer-posture-20260606-1430.csv
+```
+
+If multiple snapshots exist you are prompted to select one. Snapshots that
+have already been analyzed are marked `[Analyzed]`:
+
+```
+AWS Security Posture Analysis
+========================================
+  Profile : aws-security-analyzer
+
+Available snapshots:
+  1. aws-security-analyzer-20260606-1430.json
+  2. aws-security-analyzer-20260606-0900.json  [Analyzed]
+  3. aws-security-analyzer-20260605-1615.json  [Analyzed]
+
+Select a snapshot to analyze [1-3] (default: 1):
+```
+
+If you select a snapshot that has already been analyzed the tool notifies
+you and exits without overwriting the existing report:
+
+```
+  Analysis already exists for this snapshot.
+  Report : /share/reports/aws-security-analyzer-posture-20260606-0900.csv
+
+  To re-run analysis, delete the existing report and run again.
 ```
 
 ---
@@ -307,8 +370,36 @@ columns:
 | Detail | Description of the finding |
 | Recommendation | Suggested remediation action |
 
-Reports are named `PROFILE-iam-findings-YYYYMMDD.csv` and persist on your
-host machine after the container is stopped.
+Reports are named `PROFILE-posture-YYYYMMDD-HHMM.csv` and match the
+timestamp of the snapshot they were produced from. Reports persist on
+your host machine after the container is stopped.
+
+---
+
+## Snapshot Structure
+
+The inventory snapshot is a single JSON file capturing the full account
+state at one point in time. It is namespaced by service so additional
+checks can be added without restructuring the file:
+
+```json
+{
+  "CollectedAt": "2026-06-06T14:30:00+00:00",
+  "Profile": "aws-security-analyzer",
+  "IAM": {
+    "Users": [],
+    "CredentialReport": [],
+    "RootAccount": {}
+  },
+  "S3": {
+    "Buckets": []
+  }
+}
+```
+
+Snapshots are named `PROFILE-YYYYMMDD-HHMM.json`. Multiple collections
+per day produce distinct files. Each snapshot has exactly one corresponding
+report named `PROFILE-posture-YYYYMMDD-HHMM.csv`.
 
 ---
 
@@ -348,7 +439,12 @@ Minimum IAM policy required to run this tool:
         "iam:GetLoginProfile",
         "iam:GenerateCredentialReport",
         "iam:GetCredentialReport",
-        "iam:GetAccountSummary"
+        "iam:GetAccountSummary",
+        "s3:ListAllMyBuckets",
+        "s3:GetBucketLocation",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketVersioning",
+        "s3:GetEncryptionConfiguration"
       ],
       "Resource": "*"
     }
